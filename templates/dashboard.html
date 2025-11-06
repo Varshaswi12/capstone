@@ -1,0 +1,156 @@
+<!doctype html>
+<html>
+<head>
+  <meta charset="utf-8" />
+  <title>Energy Forecast — Simple Dashboard</title>
+  <meta name="viewport" content="width=device-width,initial-scale=1" />
+  <script src="https://cdn.plot.ly/plotly-latest.min.js"></script>
+  <style>
+    :root{ --bg:#f6fbfc; --card:#ffffff; --accent:#3aa6a6; --accent2:#6c63ff; --muted:#5b7280; }
+    body{font-family:Inter,Arial,sans-serif;background:var(--bg);margin:18px;color:#072634}
+    .wrap{max-width:980px;margin:0 auto}
+    .card{background:var(--card);border-radius:10px;padding:16px;box-shadow:0 6px 20px rgba(20,30,40,0.06)}
+    h1{margin:0 0 8px 0;color:var(--accent2)}
+    .controls{display:flex;gap:12px;flex-wrap:wrap;align-items:end}
+    .ctrl{display:flex;flex-direction:column;min-width:160px}
+    label{font-size:13px;color:var(--muted);margin-bottom:6px}
+    input,select,textarea,button{font-size:14px}
+    input,select,textarea{padding:8px;border-radius:8px;border:1px solid #e6eef2}
+    textarea{min-width:420px;min-height:100px;resize:vertical}
+    .btn{padding:9px 12px;border-radius:8px;border:none;cursor:pointer}
+    .btn-primary{background:linear-gradient(90deg,var(--accent),var(--accent2));color:white}
+    .btn-ghost{background:white;border:1px solid #eef6f6;color:var(--muted)}
+    #plot{margin-top:14px;height:480px;border-radius:8px;overflow:hidden}
+    .row{display:flex;gap:12px;align-items:center;margin-top:12px;flex-wrap:wrap}
+    .meta{display:flex;gap:10px;margin-left:auto;color:var(--muted);font-size:13px}
+    @media(max-width:760px){textarea{min-width:100%}.controls{flex-direction:column;align-items:stretch}}
+  </style>
+</head>
+<body>
+  <div class="wrap">
+    <div class="card">
+      <h1>⚡ Energy Forecast — Simple</h1>
+      <div style="font-size:13px;color:var(--muted);margin-bottom:12px">Enter last readings and timestamp, then click Predict. Works with your current Flask backend.</div>
+
+      <div class="controls">
+        <div class="ctrl">
+          <label for="state">State</label>
+          <input id="state" placeholder="e.g. Karnataka" value="Karnataka">
+        </div>
+
+        <div class="ctrl">
+          <label for="resolution">Resolution</label>
+          <select id="resolution">
+            <option value="hour">Hour</option>
+            <option value="minute">Minute</option>
+            <option value="day">Day</option>
+          </select>
+        </div>
+
+        <div class="ctrl">
+          <label for="horizon">Horizon</label>
+          <input id="horizon" type="number" value="24" min="1">
+        </div>
+
+        <div style="margin-left:6px">
+          <button id="predictBtn" class="btn btn-primary">Predict</button>
+        </div>
+
+        <div style="margin-left:6px">
+          <button id="downloadCSV" class="btn btn-ghost">Download CSV</button>
+        </div>
+
+        <div class="meta">
+          <div id="status">Status: ready</div>
+        </div>
+      </div>
+
+      <div class="row" style="margin-top:14px">
+        <div style="flex:1;min-width:200px">
+          <label for="last_ts">Last timestamp (ISO)</label>
+          <input id="last_ts" placeholder="2025-11-04 20:00:00">
+        </div>
+
+        <div style="flex:2;min-width:320px">
+          <label for="last_readings">Last readings (comma-separated)</label>
+          <textarea id="last_readings" placeholder="e.g. 120.5,122.3,121.8,123.0"></textarea>
+        </div>
+      </div>
+
+      <div id="plot" aria-live="polite"></div>
+    </div>
+  </div>
+
+<script>
+const STATUS = document.getElementById("status");
+let lastPreds = [];
+
+function setStatus(t){ STATUS.textContent = "Status: " + t; }
+
+async function predictOnce(){
+  setStatus("validating input...");
+  const state = document.getElementById("state").value.trim();
+  const resolution = document.getElementById("resolution").value;
+  const horizon = parseInt(document.getElementById("horizon").value) || 24;
+  const last_ts = document.getElementById("last_ts").value.trim();
+  const raw = document.getElementById("last_readings").value.trim();
+
+  if(!state || !last_ts || !raw){ alert("Enter state, last timestamp and last readings"); setStatus("input missing"); return; }
+  const last_readings = raw.split(",").map(x=>parseFloat(x.trim())).filter(x=>!isNaN(x));
+  if(last_readings.length===0){ alert("No numeric readings"); setStatus("bad readings"); return; }
+
+  setStatus("requesting prediction...");
+  try{
+    const payload = { state, resolution, last_timestamp: last_ts, last_readings, horizon };
+    const res = await fetch("/predict", { method:"POST", headers:{"Content-Type":"application/json"}, body: JSON.stringify(payload) });
+    const j = await res.json();
+    if(j.error){ alert("Server error: " + j.error); setStatus("server error"); return; }
+    lastPreds = Array.isArray(j.predictions) ? j.predictions : [];
+    renderPlot(lastPreds);
+    setStatus("prediction received");
+  } catch(err){
+    console.error(err); alert("Request failed: " + err.message); setStatus("request failed");
+  }
+}
+
+function renderPlot(preds){
+  if(!Array.isArray(preds) || preds.length===0){
+    document.getElementById("plot").innerHTML = "<div style='padding:20px;color:#666'>No predictions</div>";
+    return;
+  }
+  const x = preds.map(p=>p.ds);
+  const y = preds.map(p=>p.pred);
+  const lower = preds.map(p=>p.lower);
+  const upper = preds.map(p=>p.upper);
+
+  const band = { x: x.concat(x.slice().reverse()), y: upper.concat(lower.slice().reverse()), fill:'toself', fillcolor:'rgba(108,99,255,0.12)', line:{width:0}, hoverinfo:'skip', showlegend:false };
+  const line = { x, y, mode:'lines+markers', name:'Predicted', line:{color:'#3aa6a6', width:3}, marker:{size:6} };
+  const layout = { margin:{l:50,t:40,r:20,b:60}, paper_bgcolor:'#fff', plot_bgcolor:'#fff', title:'Forecast' };
+  Plotly.react('plot', [band, line], layout, {responsive:true});
+}
+
+// Download CSV of last predictions
+function downloadCSV(){
+  if(!lastPreds || lastPreds.length===0){ alert("No predictions to download"); return; }
+  const header = "ds,pred,lower,upper\n";
+  const rows = lastPreds.map(p => `${p.ds},${p.pred},${p.lower},${p.upper}`).join("\n");
+  const csv = header + rows;
+  const blob = new Blob([csv], {type:"text/csv;charset=utf-8;"});
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement("a");
+  a.href = url; a.download = "predictions.csv"; a.click();
+  URL.revokeObjectURL(url);
+}
+
+document.getElementById("predictBtn").addEventListener("click", predictOnce);
+document.getElementById("downloadCSV").addEventListener("click", downloadCSV);
+
+// optional: prefill example values for quick test (you can remove)
+document.addEventListener("DOMContentLoaded", () => {
+  if(!document.getElementById("state").value) document.getElementById("state").value = "Karnataka";
+  if(!document.getElementById("last_ts").value) document.getElementById("last_ts").value = "2025-11-04 20:00:00";
+  if(!document.getElementById("last_readings").value) document.getElementById("last_readings").value = "120.5,122.3,121.8,123.0,124.2,125.0,126.3,127.1,126.8,128.0";
+});
+</script>
+</body>
+</html>
